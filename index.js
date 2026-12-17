@@ -1,4 +1,4 @@
-// DW2 · Keyboard Fix 0.1.4 | Experimental TT 2.3.0 iOS compatibility.
+// DW2 · Keyboard Fix 0.1.5-beta.1 | Experimental TT 2.3.0 iOS compatibility.
 // Owns only a scoped CSS rule on #sheld. Never moves the composer or touches chat data.
 const ID = 'dw2-keyboard-fix';
 const STYLE = ID + '-style';
@@ -9,6 +9,9 @@ let gap = 0, autoBlur = true, armed = null, closeTimer = 0, lastBlur = null;
 let fullVH = 0, lowVH = 0, trace = [], traceKey = '';
 let sources=[], signalTrace=[], lastMeasuredKey='', lastDiagnostic='', probeHeight=0, probeObserver=null, stableTimer=0, stableReads=[], fallbackTimer=0, fallbackSince=0;
 const STABLE_MS=180, FALLBACK_MS=100;
+let earlyEnabled=true, verifiedOpen=false, closeCandidate=false, earlyActive=false, earlyTrace=[];
+const EARLY_KEY=ID+':early-gap-test';
+try{earlyEnabled=localStorage.getItem(EARLY_KEY)!=='false';}catch{}
 const BLUR_KEY = ID + ':auto-blur';
 try { autoBlur = localStorage.getItem(BLUR_KEY) !== 'false'; } catch {}
 try { gap = Math.max(0, Math.min(48, Number(localStorage.getItem(KEY)) || 0)); } catch {}
@@ -28,12 +31,21 @@ function cssHeight(vh, vvBottom, scale) {
 function cssRecovered(full, low, now, valid, currentFocus) {
     return !!(valid && currentFocus && full > 0 && low > 0 && full - low > 85 && now >= full - 18 && now - low > 65);
 }
-function resetGeometry() { baseline = fullVH = lowVH = 0; }
+function resetGeometry() { baseline = fullVH = lowVH = 0; verifiedOpen=closeCandidate=earlyActive=false; }
+function canReleaseGapEarly({enabled,opened,closing,focused,valid,visible,base,vh,vvBottom,vvTop}){
+    // Only release the small spacing override; never predict or force full height.
+    return !!(enabled&&opened&&closing&&!focused&&valid&&visible&&base>0&&
+        base-vh>85&&Math.abs(vvBottom-base)<=8&&Math.abs(vvTop)<=4);
+}
+function logEarly(name,data={}){
+    earlyTrace.push({ms:Math.round(performance.now()),name,...data});
+    if(earlyTrace.length>40)earlyTrace.shift();
+}
 function recordTransition(data) {
-    const key = [data.css100vh,data.visualBottom,data.appliedHeight,data.focused,data.keyboard,data.cssRecovered].join('|');
+    const key = [data.css100vh,data.visualBottom,data.appliedHeight,data.focused,data.keyboard,data.cssRecovered,data.earlyGapReleased].join('|');
     if (key === traceKey) return;
     traceKey = key;
-    trace.push({ms:Math.round(performance.now()),vh:data.css100vh,vv:data.visualBottom,height:data.appliedHeight,focus:data.focused,keyboard:data.keyboard,cssRecovered:data.cssRecovered,source:sources.join('+')||'frame',readMs:data.readMs,decisionMs:data.decisionMs,writeMs:data.writeMs,calcMs:data.calcMs,cssSource:data.cssSource});
+    trace.push({ms:Math.round(performance.now()),vh:data.css100vh,vv:data.visualBottom,height:data.appliedHeight,focus:data.focused,keyboard:data.keyboard,cssRecovered:data.cssRecovered,source:sources.join('+')||'frame',readMs:data.readMs,decisionMs:data.decisionMs,writeMs:data.writeMs,calcMs:data.calcMs,cssSource:data.cssSource,earlyGapReleased:data.earlyGapReleased,bottomGap:data.bottomGap});
     if(trace.length > 60) trace.shift();
 }
 // Require a measured open -> recovered transition; focus alone is never a keyboard signal.
@@ -110,7 +122,7 @@ function queueStableRead(){
     },STABLE_MS);
 }
 function diagnostic(){
-    return JSON.stringify({version:'0.1.4',mode:'event-driven',current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur,stableReads,signals:signalTrace,trace},null,2);
+    return JSON.stringify({version:'0.1.5-beta.1',mode:'early-gap-experiment',earlyEnabled,earlyTrace,current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur,stableReads,signals:signalTrace,trace},null,2);
 }
 function updateDiagnostic(force=false){
     if(!out||(!force&&!out.parentElement.open))return;
@@ -138,7 +150,7 @@ function mountPanel() {
     const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
     if (!host) return;
     panel = document.createElement('section'); panel.id = ID; panel.style.cssText = 'padding:10px 0;border-top:1px solid var(--SmartThemeBorderColor);display:grid;gap:8px';
-    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.4';
+    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.5-beta.1';
     status = document.createElement('small');
     const label = document.createElement('label'); gapLabel = document.createElement('span'); gapLabel.textContent = '键盘时底部留白：'+gap+'px';
     const range = document.createElement('input'); range.type = 'range'; range.min = '0'; range.max = '48'; range.step = '1'; range.value = String(gap); range.style.width = '100%'; range.setAttribute('aria-label', '键盘时底部留白');
@@ -149,13 +161,18 @@ function mountPanel() {
     const blurText = document.createElement('span'); blurText.textContent = '键盘收起后自动释放输入焦点（尝试清除残留辅助栏）';
     blurLabel.append(blurCheck, blurText);
     blurCheck.addEventListener('change', () => { autoBlur = blurCheck.checked; disarm(); try { localStorage.setItem(BLUR_KEY,String(autoBlur)); } catch {} schedule(); });
+    const earlyLabel=document.createElement('label');earlyLabel.style.cssText='display:flex;align-items:center;gap:8px;white-space:normal';
+    const earlyCheck=document.createElement('input');earlyCheck.type='checkbox';earlyCheck.checked=earlyEnabled;
+    const earlyText=document.createElement('span');earlyText.textContent='提前恢复底部留白（实验，可关闭对照）';
+    earlyLabel.append(earlyCheck,earlyText);
+    earlyCheck.addEventListener('change',()=>{earlyEnabled=earlyCheck.checked;try{localStorage.setItem(EARLY_KEY,String(earlyEnabled));}catch{}signal('early-option');});
     const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = '布局诊断 · 最近展开 / 收起';
     out = document.createElement('pre'); out.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;user-select:text;-webkit-user-select:text';
     const copy=document.createElement('button');copy.type='button';copy.className='menu_button';copy.textContent='复制布局诊断';
     copy.style.cssText='width:100%;margin:0;min-height:30px;font-size:12px;';
     copy.addEventListener('click',()=>void copyDiagnostic(copy));
     details.append(summary, out); details.addEventListener('toggle',()=>{if(details.open)updateDiagnostic(true);});
-    panel.append(title, status, label, blurLabel, copy, details); host.append(panel);
+    panel.append(title, status, label, blurLabel, earlyLabel, copy, details); host.append(panel);
 }
 function refresh() {
     if (!live) return;
@@ -163,7 +180,7 @@ function refresh() {
     mountPanel();
     const sheld = document.getElementById('sheld'), composer = document.getElementById('send_textarea');
     if (!ios() || !window.__TAURITAVERN__ || isNewHost() || innerWidth > 1000 || !sheld || document.body?.classList.contains('waifuMode')) {
-        disarm(); clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0; changeRule(''); if (status&&status.textContent!=='当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。') status.textContent = '当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。'; return;
+        disarm(); verifiedOpen=closeCandidate=earlyActive=false;clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0; changeRule(''); if (status&&status.textContent!=='当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。') status.textContent = '当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。'; return;
     }
     // ResizeObserver delivers CSS geometry without forcing a synchronous layout.
     // During a transition, innerHeight is a provisional fallback, not a prediction.
@@ -194,19 +211,29 @@ function refresh() {
     const base=useVisual?'min(100vh, '+Math.round(observed)+'px)':'100vh';
     // Retain the small gap while the viewport is still shrunken after blur;
     // restore native spacing only on measured recovery, not on focus alone.
-    const trim=keyboard&&(focused||last.keyboard);
+    // A close candidate is armed only after a measured open state and actual
+    // composer blur. A new focus, rotation, hiding or contradictory data
+    // cancels early release; the normal CSS recovery remains authoritative.
+    if(focused&&keyboard&&baseline-vh>85&&validVisual&&baseline-visualBottom>85)verifiedOpen=true;
+    if(!keyboard){verifiedOpen=closeCandidate=false;}
+    const early=keyboard&&canReleaseGapEarly({enabled:earlyEnabled,opened:verifiedOpen,closing:closeCandidate,focused,valid:validVisual,visible:document.visibilityState!=='hidden',base:baseline,vh,vvBottom:visualBottom,vvTop});
+    if(early!==earlyActive){
+        logEarly(early?'early-release':keyboard?'early-cancel':'css-recovered',{vh,vv:visualBottom,baseline,focused});
+        earlyActive=early;
+    }
+    const trim=keyboard&&(focused||last.keyboard)&&!early;
     const rule = 'html body #sheld{--tt-base-viewport-height:'+base+'!important;}'+(trim ? 'html body #sheld #form_sheld{--tt-bottom-inset:'+gap+'px!important;}' : '');
     const decisionEnd=performance.now();
     changeRule(rule);
     const writeEnd=performance.now();
     const currentPhase = recovered && document.visibilityState !== 'hidden' ? 'recovered' : phase(baseline, observed, !!validVisual && document.visibilityState !== 'hidden', focused);
     trackClose(composer, currentPhase);
-    const measureKey=[ih,iw,vh,visualBottom,scale,baseline,focused,keyboard,recovered,base,trim?gap:'native'].join('|');
+    const measureKey=[ih,iw,vh,visualBottom,scale,baseline,focused,keyboard,recovered,base,trim?gap:'native',early].join('|');
     const changed=measureKey!==lastMeasuredKey;
     if(changed){
         lastMeasuredKey=measureKey;
         const round=n=>Math.round(n*100)/100;
-        last={innerHeight:ih,width:iw,css100vh:vh,cssSource:probeHeight?'resize-observer':'innerHeight',visualHeight:vvHeight,visualTop:vvTop,visualBottom,scale,baseline,focused,keyboard,cssRecovered:recovered,appliedHeight:base,bottomGap:trim?gap:'native',shellBottom:null,formBottom:null,versionConfirmed:is23(),readMs:round(readEnd-t0),decisionMs:round(decisionEnd-readEnd),writeMs:round(writeEnd-decisionEnd),calcMs:round(performance.now()-t0)};
+        last={innerHeight:ih,width:iw,css100vh:vh,cssSource:probeHeight?'resize-observer':'innerHeight',visualHeight:vvHeight,visualTop:vvTop,visualBottom,scale,baseline,focused,keyboard,cssRecovered:recovered,appliedHeight:base,bottomGap:trim?gap:'native',earlyGapReleased:early,shellBottom:null,formBottom:null,versionConfirmed:is23(),readMs:round(readEnd-t0),decisionMs:round(decisionEnd-readEnd),writeMs:round(writeEnd-decisionEnd),calcMs:round(performance.now()-t0)};
         recordTransition(last);
         if(focused&&keyboard)lastOpen=last;else if(!keyboard)lastClose=last;
         queueStableRead();
@@ -232,11 +259,11 @@ export function onEnable() {
     listen(window.visualViewport,'resize',()=>signal('vv-resize'),{passive:true});
     listen(window.visualViewport,'scroll',()=>signal('vv-scroll',false),{passive:true});
     listen(window,'orientationchange',()=>{disarm();probeHeight=0;clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0;resetGeometry();settle('orientation');},{passive:true});
-    listen(document,'focusin',e=>{disarm();settle(e.target?.id==='send_textarea'?'composer-focus':'focus-other');},true);
-    listen(document,'focusout',e=>{disarm();settle(e.target?.id==='send_textarea'?'composer-blur':'blur-other');},true);
+    listen(document,'focusin',e=>{disarm();closeCandidate=false;if(e.target?.id==='send_textarea')verifiedOpen=false;settle(e.target?.id==='send_textarea'?'composer-focus':'focus-other');},true);
+    listen(document,'focusout',e=>{disarm();if(e.target?.id==='send_textarea'){closeCandidate=verifiedOpen;logEarly('composer-blur',{armed:closeCandidate});}settle(e.target?.id==='send_textarea'?'composer-blur':'blur-other');},true);
     // If the user taps the composer again during recovery, don't dismiss their new keyboard.
-    listen(document, 'pointerdown', event => { if (event.target?.closest?.('#form_sheld')) disarm(); }, true);
-    listen(document, 'visibilitychange', () => { disarm(); clearTimeout(stableTimer);stableTimer=0; settle('visibility'); });
+    listen(document, 'pointerdown', event => { if (event.target?.closest?.('#form_sheld')) {disarm();closeCandidate=false;signal('composer-pointer');} }, true);
+    listen(document, 'visibilitychange', () => { disarm();verifiedOpen=closeCandidate=false;clearTimeout(stableTimer);stableTimer=0; settle('visibility'); });
     listen(document, 'toggle', schedule, true);
     Promise.resolve(window.__TAURITAVERN__?.ready ?? window.__TAURITAVERN_MAIN_READY__).then(async () => {
         if (!live || token !== generation) return;
@@ -250,6 +277,6 @@ export function onDisable() {
     live = false; generation++; disarm(); if(frame)cancelAnimationFrame(frame); frame=0;
     timers.forEach(clearTimeout); timers=[]; clearTimeout(stableTimer);clearTimeout(fallbackTimer);stableTimer=fallbackTimer=fallbackSince=0;probeObserver?.disconnect();probeObserver=null;probeHeight=0;off.splice(0).forEach(fn=>fn());
     try { Promise.resolve(unsubscribe?.()).catch(()=>{}); } catch {} unsubscribe=undefined;
-    sheet?.remove(); probe?.remove(); panel?.remove(); sheet=probe=panel=out=status=gapLabel=null; lastRule=''; resetGeometry(); width=0; trace=[]; traceKey=''; sources=[]; signalTrace=[]; stableReads=[]; lastMeasuredKey=lastDiagnostic=''; last={}; lastOpen=lastClose=lastBlur=null;
+    sheet?.remove(); probe?.remove(); panel?.remove(); sheet=probe=panel=out=status=gapLabel=null; lastRule=''; resetGeometry(); width=0; trace=[]; traceKey=''; sources=[]; signalTrace=[]; stableReads=[]; earlyTrace=[]; verifiedOpen=closeCandidate=earlyActive=false; lastMeasuredKey=lastDiagnostic=''; last={}; lastOpen=lastClose=lastBlur=null;
 }
 onEnable();

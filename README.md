@@ -1,4 +1,10 @@
-# DW2 · Keyboard Fix 0.1.4
+# DW2 · Keyboard Fix 0.1.5-beta.1 (experiment)
+
+## 0.1.5-beta.1
+
+- Test branch only. When a verified open composer loses focus and the visual viewport reports near-exact full-height recovery, release the keyboard-only bottom spacing before the CSS height observer catches up. Keep 100vh and all original height safeguards unchanged; this does not force or accelerate the native keyboard animation.
+- Revert to normal spacing logic on contradictory readings or new focus. Optional experiment checkbox for A/B comparison; enabled by default on this branch. Diagnostic logs include early release and CSS recovery timestamps. No new polling or synchronous geometry reads in the transition path. Real-device testing required.
+
 
 ## 0.1.4
 
