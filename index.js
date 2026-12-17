@@ -1,4 +1,4 @@
-// DW2 · Keyboard Fix 0.1.3 | Experimental TT 2.3.0 iOS compatibility.
+// DW2 · Keyboard Fix 0.1.4 | Experimental TT 2.3.0 iOS compatibility.
 // Owns only a scoped CSS rule on #sheld. Never moves the composer or touches chat data.
 const ID = 'dw2-keyboard-fix';
 const STYLE = ID + '-style';
@@ -7,8 +7,8 @@ let live = false, generation = 0, frame = 0, timers = [], off = [], unsubscribe;
 let sheet, probe, panel, out, status, gapLabel, lastRule = '', baseline = 0, width = 0, last = {}, lastOpen = null, lastClose = null;
 let gap = 0, autoBlur = true, armed = null, closeTimer = 0, lastBlur = null;
 let fullVH = 0, lowVH = 0, trace = [], traceKey = '';
-let burstUntil=0, burstStarted=0, burstCooldown=0, sources=[], signalTrace=[], lastMeasuredKey='', lastDiagnostic='', lastStatus='';
-const BURST_MS=480, BURST_COOLDOWN=180;
+let sources=[], signalTrace=[], lastMeasuredKey='', lastDiagnostic='', probeHeight=0, probeObserver=null, stableTimer=0, stableReads=[], fallbackTimer=0, fallbackSince=0;
+const STABLE_MS=180, FALLBACK_MS=100;
 const BLUR_KEY = ID + ':auto-blur';
 try { autoBlur = localStorage.getItem(BLUR_KEY) !== 'false'; } catch {}
 try { gap = Math.max(0, Math.min(48, Number(localStorage.getItem(KEY)) || 0)); } catch {}
@@ -33,7 +33,7 @@ function recordTransition(data) {
     const key = [data.css100vh,data.visualBottom,data.appliedHeight,data.focused,data.keyboard,data.cssRecovered].join('|');
     if (key === traceKey) return;
     traceKey = key;
-    trace.push({ms:Math.round(performance.now()),vh:data.css100vh,vv:data.visualBottom,height:data.appliedHeight,focus:data.focused,keyboard:data.keyboard,cssRecovered:data.cssRecovered,source:sources.join('+')||'frame',shellBottom:data.shellBottom,formBottom:data.formBottom,calcMs:data.calcMs});
+    trace.push({ms:Math.round(performance.now()),vh:data.css100vh,vv:data.visualBottom,height:data.appliedHeight,focus:data.focused,keyboard:data.keyboard,cssRecovered:data.cssRecovered,source:sources.join('+')||'frame',readMs:data.readMs,decisionMs:data.decisionMs,writeMs:data.writeMs,calcMs:data.calcMs,cssSource:data.cssSource});
     if(trace.length > 60) trace.shift();
 }
 // Require a measured open -> recovered transition; focus alone is never a keyboard signal.
@@ -52,7 +52,7 @@ function trackClose(composer, currentPhase) {
     closeTimer = setTimeout(() => {
         closeTimer = 0;
         const vv = window.visualViewport;
-        const vh = probe?.getBoundingClientRect().height;
+        const vh = probeHeight || innerHeight;
         const observed = cssHeight(vh, vv ? vv.offsetTop + vv.height : null, vv?.scale ?? 1);
         const valid = !!vv && Math.abs(vv.scale - 1) <= .05 && document.visibilityState !== 'hidden' && Math.abs(innerWidth - width) <= 40;
         if (!live || !autoBlur || armed !== composer || document.activeElement !== composer || !composer.isConnected || (phase(baseline, observed, valid, true) !== 'recovered' && !cssRecovered(fullVH,lowVH,vh,valid,true))) { disarm(); return; }
@@ -62,19 +62,15 @@ function trackClose(composer, currentPhase) {
     }, 60);
 }
 function changeRule(rule) { if (sheet && rule !== lastRule) { sheet.textContent = rule; lastRule = rule; } }
-function signal(name,allowBurst=true){
+function signal(name){
     if(!live)return;
-    const now=performance.now(),composer=document.getElementById('send_textarea');
+    const now=performance.now();
     if(!sources.includes(name))sources.push(name);
-    if(name!=='sample'){
-        const prev=signalTrace[signalTrace.length-1];
-        if(!prev||prev.name!==name||now-prev.ms>30)signalTrace.push({ms:Math.round(now),name});
-        if(signalTrace.length>60)signalTrace.shift();
-    }
-    if(allowBurst&&document.visibilityState!=='hidden'&&!isNewHost()&&(composer===document.activeElement||last.focused||last.keyboard)){
-        if(!burstUntil&&now>=burstCooldown){burstStarted=now;burstUntil=now+BURST_MS;}
-    }
+    const prev=signalTrace[signalTrace.length-1];
+    if(!prev||prev.name!==name||now-prev.ms>30)signalTrace.push({ms:Math.round(now),name});
+    if(signalTrace.length>80)signalTrace.shift();
     schedule();
+    queueStableRead();
 }
 function schedule(){
     if(!live||frame)return;
@@ -82,19 +78,39 @@ function schedule(){
         frame=0;
         refresh();
         sources=[];
-        const now=performance.now();
-        if(burstUntil&&now<burstUntil&&document.visibilityState!=='hidden'&&!isNewHost()){
-            sources.push('sample');schedule();
-        }else if(burstUntil){burstUntil=0;burstCooldown=now+BURST_COOLDOWN;}
     });
 }
 function settle(name='settle'){
     signal(name);
     timers.forEach(clearTimeout);
-    timers=[80,220,420].map(t=>setTimeout(()=>signal('settle-'+t,false),t));
+    timers=[100,420].map(t=>setTimeout(()=>signal('settle-'+t),t));
+}
+function queueStableRead(){
+    clearTimeout(stableTimer);
+    if(!live||document.visibilityState==='hidden')return;
+    stableTimer=setTimeout(()=>{
+        stableTimer=0;
+        if(!live||isNewHost()||!lastMeasuredKey||document.visibilityState==='hidden')return;
+        const token=generation;
+        const key=lastMeasuredKey;
+        const t0=performance.now();
+        const sheld=document.getElementById('sheld'),form=document.getElementById('form_sheld');
+        if(!sheld||!form)return;
+        const shellBottom=Math.round(sheld.getBoundingClientRect().bottom);
+        const formBottom=Math.round(form.getBoundingClientRect().bottom);
+        const actualVH=Math.round(probe?.getBoundingClientRect().height||0);
+        const ms=Math.round((performance.now()-t0)*100)/100;
+        if(!live||generation!==token||key!==lastMeasuredKey)return;
+        const result={ms:Math.round(performance.now()),shellBottom,formBottom,css100vh:actualVH,readMs:ms,focus:last.focused,keyboard:last.keyboard};
+        stableReads.push(result);if(stableReads.length>24)stableReads.shift();
+        last={...last,shellBottom,formBottom,stableReadMs:ms};
+        if(last.focused&&last.keyboard)lastOpen=last;else if(!last.keyboard)lastClose=last;
+        if(actualVH>0&&actualVH!==probeHeight){probeHeight=actualVH;signal('stable-probe');}
+        updateDiagnostic();
+    },STABLE_MS);
 }
 function diagnostic(){
-    return JSON.stringify({version:'0.1.3',current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur,burst:{durationMs:BURST_MS,lastStartMs:Math.round(burstStarted),active:!!burstUntil},signals:signalTrace,trace},null,2);
+    return JSON.stringify({version:'0.1.4',mode:'event-driven',current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur,stableReads,signals:signalTrace,trace},null,2);
 }
 function updateDiagnostic(force=false){
     if(!out||(!force&&!out.parentElement.open))return;
@@ -122,7 +138,7 @@ function mountPanel() {
     const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
     if (!host) return;
     panel = document.createElement('section'); panel.id = ID; panel.style.cssText = 'padding:10px 0;border-top:1px solid var(--SmartThemeBorderColor);display:grid;gap:8px';
-    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.3';
+    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.4';
     status = document.createElement('small');
     const label = document.createElement('label'); gapLabel = document.createElement('span'); gapLabel.textContent = '键盘时底部留白：'+gap+'px';
     const range = document.createElement('input'); range.type = 'range'; range.min = '0'; range.max = '48'; range.step = '1'; range.value = String(gap); range.style.width = '100%'; range.setAttribute('aria-label', '键盘时底部留白');
@@ -147,12 +163,15 @@ function refresh() {
     mountPanel();
     const sheld = document.getElementById('sheld'), composer = document.getElementById('send_textarea');
     if (!ios() || !window.__TAURITAVERN__ || isNewHost() || innerWidth > 1000 || !sheld || document.body?.classList.contains('waifuMode')) {
-        disarm(); burstUntil=0; changeRule(''); if (status&&status.textContent!=='当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。') status.textContent = '当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。'; return;
+        disarm(); clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0; changeRule(''); if (status&&status.textContent!=='当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。') status.textContent = '当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。'; return;
     }
-    const vv = window.visualViewport, vh = probe.getBoundingClientRect().height;
-    const visualBottom = vv ? vv.offsetTop + vv.height : null;
-    const focused = document.activeElement === composer;
-    const validVisual = vv && Math.abs(vv.scale - 1) <= .05;
+    // ResizeObserver delivers CSS geometry without forcing a synchronous layout.
+    // During a transition, innerHeight is a provisional fallback, not a prediction.
+    const vv=window.visualViewport, ih=innerHeight, iw=innerWidth;
+    const vvHeight=vv?.height??null,vvTop=vv?.offsetTop??null,scale=vv?.scale??1;
+    const vh=probeHeight||ih,visualBottom=vv?vvTop+vvHeight:null;
+    const focused=document.activeElement===composer,validVisual=!!vv&&Math.abs(scale-1)<=.05;
+    const readEnd=performance.now();
     if (Math.abs(innerWidth - width) > 40) { disarm(); resetGeometry(); width = innerWidth; }
     const observed = cssHeight(vh, visualBottom, vv?.scale ?? 1);
     if (!baseline && !focused && observed) baseline = observed;
@@ -163,41 +182,61 @@ function refresh() {
     if (focused && rawKeyboard && fullVH && fullVH - vh > 85) lowVH = lowVH ? Math.min(lowVH,vh) : vh;
     const recovered = cssRecovered(fullVH,lowVH,vh,!!validVisual,focused);
     const keyboard = rawKeyboard && !recovered;
-    const useVisual = focused && keyboard && observed && vh - observed > 4;
-    const base = useVisual ? Math.round(observed)+'px' : '100vh';
-    const trim = focused && keyboard;
+    // Prefer the tested CSS fix. Only use the pixel fallback when a real
+    // discrepancy persists; a stale observer sample must not double-shrink it.
+    const mismatch=!!(focused&&keyboard&&observed&&vh-observed>4&&ih-observed>4);
+    if(mismatch&&!fallbackSince){
+        fallbackSince=performance.now();
+        clearTimeout(fallbackTimer);
+        fallbackTimer=setTimeout(()=>{fallbackTimer=0;signal('fallback-check');},FALLBACK_MS);
+    }else if(!mismatch){clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0;}
+    const useVisual=mismatch&&performance.now()-fallbackSince>=FALLBACK_MS-2;
+    const base=useVisual?'min(100vh, '+Math.round(observed)+'px)':'100vh';
+    // Retain the small gap while the viewport is still shrunken after blur;
+    // restore native spacing only on measured recovery, not on focus alone.
+    const trim=keyboard&&(focused||last.keyboard);
     const rule = 'html body #sheld{--tt-base-viewport-height:'+base+'!important;}'+(trim ? 'html body #sheld #form_sheld{--tt-bottom-inset:'+gap+'px!important;}' : '');
+    const decisionEnd=performance.now();
     changeRule(rule);
+    const writeEnd=performance.now();
     const currentPhase = recovered && document.visibilityState !== 'hidden' ? 'recovered' : phase(baseline, observed, !!validVisual && document.visibilityState !== 'hidden', focused);
     trackClose(composer, currentPhase);
-    const measureKey=[innerHeight,innerWidth,vh,visualBottom,baseline,focused,keyboard,recovered,base,trim?gap:'native'].join('|');
+    const measureKey=[ih,iw,vh,visualBottom,scale,baseline,focused,keyboard,recovered,base,trim?gap:'native'].join('|');
     const changed=measureKey!==lastMeasuredKey;
-    // Geometry must be read for the sizing decision, but avoid redundant shell/form
-    // layout reads, JSON serialization and DOM writes on unchanged animation frames.
-    if(changed||out?.parentElement.open){
+    if(changed){
         lastMeasuredKey=measureKey;
-        last = { innerHeight, width: innerWidth, css100vh: vh, visualHeight: vv?.height ?? null, visualTop: vv?.offsetTop ?? null, visualBottom, scale: vv?.scale ?? null, baseline, focused, keyboard, cssRecovered: recovered, appliedHeight: base, bottomGap: trim ? gap : 'native', shellBottom: Math.round(sheld.getBoundingClientRect().bottom), formBottom: Math.round(document.getElementById('form_sheld')?.getBoundingClientRect().bottom || 0), versionConfirmed: is23(),calcMs:Math.round((performance.now()-t0)*100)/100 };
+        const round=n=>Math.round(n*100)/100;
+        last={innerHeight:ih,width:iw,css100vh:vh,cssSource:probeHeight?'resize-observer':'innerHeight',visualHeight:vvHeight,visualTop:vvTop,visualBottom,scale,baseline,focused,keyboard,cssRecovered:recovered,appliedHeight:base,bottomGap:trim?gap:'native',shellBottom:null,formBottom:null,versionConfirmed:is23(),readMs:round(readEnd-t0),decisionMs:round(decisionEnd-readEnd),writeMs:round(writeEnd-decisionEnd),calcMs:round(performance.now()-t0)};
         recordTransition(last);
-        if(trim)lastOpen=last;else if(!keyboard)lastClose=last;
+        if(focused&&keyboard)lastOpen=last;else if(!keyboard)lastClose=last;
+        queueStableRead();
     }
     const nextStatus='已启用 · '+(trim?'键盘展开':'原生底部间距')+' · '+base+'（测试版）';
     if(status&&status.textContent!==nextStatus)status.textContent=nextStatus;
-    if(changed||(!burstUntil&&sources.some(s=>s!=='sample')))updateDiagnostic();
+    if(changed)updateDiagnostic();
 }
 export function onEnable() {
     if (live) return; live = true; const token = ++generation;
     if (!ios()) { mountPanel(); if(status)status.textContent='非 iOS，不修改布局。'; return; }
     sheet = document.createElement('style'); sheet.id = STYLE; document.head.append(sheet);
     probe = document.createElement('div'); probe.setAttribute('aria-hidden','true'); probe.style.cssText = 'position:absolute!important;top:0!important;left:0!important;width:0!important;height:100vh!important;visibility:hidden!important;pointer-events:none!important;overflow:hidden!important;'; document.body.append(probe);
+    if(typeof ResizeObserver==='function'){
+        probeObserver=new ResizeObserver(entries=>{
+            if(!live)return;
+            const height=entries[0]?.contentRect.height;
+            if(height>0&&height!==probeHeight){probeHeight=height;signal('css-resize');}
+        });
+        probeObserver.observe(probe);
+    }
     listen(window,'resize',()=>signal('window-resize'),{passive:true});
     listen(window.visualViewport,'resize',()=>signal('vv-resize'),{passive:true});
     listen(window.visualViewport,'scroll',()=>signal('vv-scroll',false),{passive:true});
-    listen(window,'orientationchange',()=>{disarm();burstUntil=0;resetGeometry();settle('orientation');},{passive:true});
+    listen(window,'orientationchange',()=>{disarm();probeHeight=0;clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0;resetGeometry();settle('orientation');},{passive:true});
     listen(document,'focusin',e=>{disarm();settle(e.target?.id==='send_textarea'?'composer-focus':'focus-other');},true);
     listen(document,'focusout',e=>{disarm();settle(e.target?.id==='send_textarea'?'composer-blur':'blur-other');},true);
     // If the user taps the composer again during recovery, don't dismiss their new keyboard.
     listen(document, 'pointerdown', event => { if (event.target?.closest?.('#form_sheld')) disarm(); }, true);
-    listen(document, 'visibilitychange', () => { disarm(); burstUntil=0; settle('visibility'); });
+    listen(document, 'visibilitychange', () => { disarm(); clearTimeout(stableTimer);stableTimer=0; settle('visibility'); });
     listen(document, 'toggle', schedule, true);
     Promise.resolve(window.__TAURITAVERN__?.ready ?? window.__TAURITAVERN_MAIN_READY__).then(async () => {
         if (!live || token !== generation) return;
@@ -209,8 +248,8 @@ export function onEnable() {
 }
 export function onDisable() {
     live = false; generation++; disarm(); if(frame)cancelAnimationFrame(frame); frame=0;
-    timers.forEach(clearTimeout); timers=[]; off.splice(0).forEach(fn=>fn());
+    timers.forEach(clearTimeout); timers=[]; clearTimeout(stableTimer);clearTimeout(fallbackTimer);stableTimer=fallbackTimer=fallbackSince=0;probeObserver?.disconnect();probeObserver=null;probeHeight=0;off.splice(0).forEach(fn=>fn());
     try { Promise.resolve(unsubscribe?.()).catch(()=>{}); } catch {} unsubscribe=undefined;
-    sheet?.remove(); probe?.remove(); panel?.remove(); sheet=probe=panel=out=status=gapLabel=null; lastRule=''; resetGeometry(); width=0; trace=[]; traceKey=''; burstUntil=burstStarted=burstCooldown=0; sources=[]; signalTrace=[]; lastMeasuredKey=lastDiagnostic=lastStatus=''; last={}; lastOpen=lastClose=lastBlur=null;
+    sheet?.remove(); probe?.remove(); panel?.remove(); sheet=probe=panel=out=status=gapLabel=null; lastRule=''; resetGeometry(); width=0; trace=[]; traceKey=''; sources=[]; signalTrace=[]; stableReads=[]; lastMeasuredKey=lastDiagnostic=''; last={}; lastOpen=lastClose=lastBlur=null;
 }
 onEnable();

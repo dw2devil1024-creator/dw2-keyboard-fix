@@ -1,4 +1,11 @@
-# DW2 · Keyboard Fix 0.1.3
+# DW2 · Keyboard Fix 0.1.4
+
+## 0.1.4
+
+- Remove animation-frame burst sampling. Coalesce viewport and focus events; observe CSS viewport height using ResizeObserver, with innerHeight as a provisional fallback. Move explicit shell/form geometry reads into a quiet 180 ms diagnostic window.
+- Keep 100vh as the default. Require a persistent measured discrepancy before using a CSS min() pixel fallback. Keep keyboard spacing until measured recovery after blur. Preserve optional focus release, the spacing setting and copyable diagnostics.
+- Separate event, read, decision, write and stable geometry timing. This is an experiment to reduce forced layouts; native timing and final rendering still require real-device verification.
+
 
 ## 0.1.3
 
