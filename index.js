@@ -1,4 +1,4 @@
-// DW2 · Keyboard Fix 0.1.1 | Experimental TT 2.3.0 iOS compatibility.
+// DW2 · Keyboard Fix 0.1.2 | Experimental TT 2.3.0 iOS compatibility.
 // Owns only a scoped CSS rule on #sheld. Never moves the composer or touches chat data.
 const ID = 'dw2-keyboard-fix';
 const STYLE = ID + '-style';
@@ -6,6 +6,7 @@ const KEY = ID + ':gap';
 let live = false, generation = 0, frame = 0, timers = [], off = [], unsubscribe;
 let sheet, probe, panel, out, status, gapLabel, lastRule = '', baseline = 0, width = 0, last = {}, lastOpen = null, lastClose = null;
 let gap = 0, autoBlur = true, armed = null, closeTimer = 0, lastBlur = null;
+let fullVH = 0, lowVH = 0, trace = [], traceKey = '';
 const BLUR_KEY = ID + ':auto-blur';
 try { autoBlur = localStorage.getItem(BLUR_KEY) !== 'false'; } catch {}
 try { gap = Math.max(0, Math.min(48, Number(localStorage.getItem(KEY)) || 0)); } catch {}
@@ -16,6 +17,18 @@ function cssHeight(vh, vvBottom, scale) {
     if (!(vh > 0)) return null;
     if (!(vvBottom > 0) || Math.abs(scale - 1) > 0.05 || vvBottom < 120) return vh;
     return Math.min(vh, vvBottom);
+}
+// Only trust CSS recovery over a stale visualViewport after CSS itself demonstrably shrank.
+function cssRecovered(full, low, now, valid, currentFocus) {
+    return !!(valid && currentFocus && full > 0 && low > 0 && full - low > 85 && now >= full - 18 && now - low > 65);
+}
+function resetGeometry() { baseline = fullVH = lowVH = 0; }
+function recordTransition(data) {
+    const key = [data.css100vh,data.visualBottom,data.appliedHeight,data.focused,data.keyboard,data.cssRecovered].join('|');
+    if (key === traceKey) return;
+    traceKey = key;
+    trace.push({ms:Math.round(performance.now()),vh:data.css100vh,vv:data.visualBottom,height:data.appliedHeight,focus:data.focused,keyboard:data.keyboard,cssRecovered:data.cssRecovered});
+    if(trace.length > 30) trace.shift();
 }
 // Require a measured open -> recovered transition; focus alone is never a keyboard signal.
 function phase(base, observed, valid, focused) {
@@ -33,13 +46,14 @@ function trackClose(composer, currentPhase) {
     closeTimer = setTimeout(() => {
         closeTimer = 0;
         const vv = window.visualViewport;
-        const observed = cssHeight(probe?.getBoundingClientRect().height, vv ? vv.offsetTop + vv.height : null, vv?.scale ?? 1);
+        const vh = probe?.getBoundingClientRect().height;
+        const observed = cssHeight(vh, vv ? vv.offsetTop + vv.height : null, vv?.scale ?? 1);
         const valid = !!vv && Math.abs(vv.scale - 1) <= .05 && document.visibilityState !== 'hidden' && Math.abs(innerWidth - width) <= 40;
-        if (!live || !autoBlur || armed !== composer || document.activeElement !== composer || !composer.isConnected || phase(baseline, observed, valid, true) !== 'recovered') { disarm(); return; }
+        if (!live || !autoBlur || armed !== composer || document.activeElement !== composer || !composer.isConnected || (phase(baseline, observed, valid, true) !== 'recovered' && !cssRecovered(fullVH,lowVH,vh,valid,true))) { disarm(); return; }
         disarm(); lastBlur = { time: Date.now(), reason: 'viewport-recovered', baseline, observed };
         // Native accessory visibility is owned by WKWebView. This only releases DOM focus.
         composer.blur(); settle();
-    }, 180);
+    }, 60);
 }
 function changeRule(rule) { if (sheet && rule !== lastRule) { sheet.textContent = rule; lastRule = rule; } }
 function schedule() { if (live && !frame) frame = requestAnimationFrame(() => { frame = 0; refresh(); }); }
@@ -50,7 +64,7 @@ function mountPanel() {
     const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
     if (!host) return;
     panel = document.createElement('section'); panel.id = ID; panel.style.cssText = 'padding:10px 0;border-top:1px solid var(--SmartThemeBorderColor);display:grid;gap:8px';
-    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.1';
+    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.2';
     status = document.createElement('small');
     const label = document.createElement('label'); gapLabel = document.createElement('span'); gapLabel.textContent = '键盘时底部留白：'+gap+'px';
     const range = document.createElement('input'); range.type = 'range'; range.min = '0'; range.max = '48'; range.step = '1'; range.value = String(gap); range.style.width = '100%'; range.setAttribute('aria-label', '键盘时底部留白');
@@ -76,23 +90,28 @@ function refresh() {
     const visualBottom = vv ? vv.offsetTop + vv.height : null;
     const focused = document.activeElement === composer;
     const validVisual = vv && Math.abs(vv.scale - 1) <= .05;
-    if (Math.abs(innerWidth - width) > 40) { disarm(); baseline = 0; width = innerWidth; }
+    if (Math.abs(innerWidth - width) > 40) { disarm(); resetGeometry(); width = innerWidth; }
     const observed = cssHeight(vh, visualBottom, vv?.scale ?? 1);
     if (!baseline && !focused && observed) baseline = observed;
     if (!focused && observed && observed > baseline) baseline = observed;
     if (focused && observed && observed > baseline) baseline = observed;
-    const keyboard = !!(baseline && observed && baseline - observed > 85 && validVisual);
+    if (!focused && validVisual && observed && (!baseline || baseline - observed <= 48)) { fullVH = vh; lowVH = 0; }
+    const rawKeyboard = !!(baseline && observed && baseline - observed > 85 && validVisual);
+    if (focused && rawKeyboard && fullVH && fullVH - vh > 85) lowVH = lowVH ? Math.min(lowVH,vh) : vh;
+    const recovered = cssRecovered(fullVH,lowVH,vh,!!validVisual,focused);
+    const keyboard = rawKeyboard && !recovered;
     const useVisual = focused && keyboard && observed && vh - observed > 4;
     const base = useVisual ? Math.round(observed)+'px' : '100vh';
     const trim = focused && keyboard;
     const rule = 'html body #sheld{--tt-base-viewport-height:'+base+'!important;}'+(trim ? 'html body #sheld #form_sheld{--tt-bottom-inset:'+gap+'px!important;}' : '');
     changeRule(rule);
-    const currentPhase = phase(baseline, observed, !!validVisual && document.visibilityState !== 'hidden', focused);
+    const currentPhase = recovered && document.visibilityState !== 'hidden' ? 'recovered' : phase(baseline, observed, !!validVisual && document.visibilityState !== 'hidden', focused);
     trackClose(composer, currentPhase);
-    last = { innerHeight, width: innerWidth, css100vh: vh, visualHeight: vv?.height ?? null, visualTop: vv?.offsetTop ?? null, visualBottom, scale: vv?.scale ?? null, baseline, focused, keyboard, appliedHeight: base, bottomGap: trim ? gap : 'native', shellBottom: Math.round(sheld.getBoundingClientRect().bottom), formBottom: Math.round(document.getElementById('form_sheld')?.getBoundingClientRect().bottom || 0), versionConfirmed: is23() };
+    last = { innerHeight, width: innerWidth, css100vh: vh, visualHeight: vv?.height ?? null, visualTop: vv?.offsetTop ?? null, visualBottom, scale: vv?.scale ?? null, baseline, focused, keyboard, cssRecovered: recovered, appliedHeight: base, bottomGap: trim ? gap : 'native', shellBottom: Math.round(sheld.getBoundingClientRect().bottom), formBottom: Math.round(document.getElementById('form_sheld')?.getBoundingClientRect().bottom || 0), versionConfirmed: is23() };
+    recordTransition(last);
     if (trim) lastOpen = last; else if (!keyboard) lastClose = last;
     if (status) status.textContent = '已启用 · '+(trim ? '键盘展开' : '原生底部间距')+' · '+base+'（测试版）';
-    if (out && out.parentElement.open) out.textContent = JSON.stringify({current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur}, null, 2);
+    if (out && out.parentElement.open) out.textContent = JSON.stringify({current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur,trace}, null, 2);
 }
 export function onEnable() {
     if (live) return; live = true; const token = ++generation;
@@ -100,7 +119,7 @@ export function onEnable() {
     sheet = document.createElement('style'); sheet.id = STYLE; document.head.append(sheet);
     probe = document.createElement('div'); probe.setAttribute('aria-hidden','true'); probe.style.cssText = 'position:absolute!important;top:0!important;left:0!important;width:0!important;height:100vh!important;visibility:hidden!important;pointer-events:none!important;overflow:hidden!important;'; document.body.append(probe);
     listen(window, 'resize', schedule, {passive:true}); listen(window.visualViewport, 'resize', schedule, {passive:true}); listen(window.visualViewport, 'scroll', schedule, {passive:true});
-    listen(window, 'orientationchange', () => { disarm(); baseline = 0; settle(); }, {passive:true});
+    listen(window, 'orientationchange', () => { disarm(); resetGeometry(); settle(); }, {passive:true});
     listen(document, 'focusin', () => { disarm(); settle(); }, true);
     listen(document, 'focusout', () => { disarm(); settle(); }, true);
     // If the user taps the composer again during recovery, don't dismiss their new keyboard.
@@ -119,6 +138,6 @@ export function onDisable() {
     live = false; generation++; disarm(); if(frame)cancelAnimationFrame(frame); frame=0;
     timers.forEach(clearTimeout); timers=[]; off.splice(0).forEach(fn=>fn());
     try { Promise.resolve(unsubscribe?.()).catch(()=>{}); } catch {} unsubscribe=undefined;
-    sheet?.remove(); probe?.remove(); panel?.remove(); sheet=probe=panel=out=status=gapLabel=null; lastRule=''; baseline=width=0;
+    sheet?.remove(); probe?.remove(); panel?.remove(); sheet=probe=panel=out=status=gapLabel=null; lastRule=''; resetGeometry(); width=0; trace=[]; traceKey='';
 }
 onEnable();

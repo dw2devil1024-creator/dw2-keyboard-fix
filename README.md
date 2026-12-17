@@ -1,4 +1,10 @@
-# DW2 · Keyboard Fix 0.1.1
+# DW2 · Keyboard Fix 0.1.2
+
+## 0.1.2
+
+- Reduce post-recovery focus release delay from 180 to 60 ms. If CSS 100vh demonstrably shrank while the keyboard was open and then returns to the measured closed height, restore the CSS-based layout without waiting for stale visualViewport readings. Never extrapolate a keyboard height. Keep the prior fallback and guard against pinch zoom.
+- Record up to 30 distinct viewport transition samples (geometry only, no draft text). Native WKWebView keyboard animation or delayed native viewport delivery cannot be fixed reliably by this extension. No changes to navigation or API credentials.
+
 
 ## 0.1.1
 
