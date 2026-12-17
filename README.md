@@ -1,4 +1,10 @@
-# DW2 · Keyboard Fix 0.1.5-beta.3 (background diagnostics)
+# DW2 · Keyboard Fix 0.1.5-beta.4 (background attachment experiment)
+
+## 0.1.5-beta.4
+
+- Retain the measured full-height lock and change only the wallpaper image attachment from native fixed to element-relative scroll while the experiment is enabled. The static CSS rule does not move the page, change element positioning, apply a compensating translation or change background fitting, filters, opacity or stored image preferences. The Things overlay retains only its existing height lock.
+- An independent checkbox allows comparison against the previous height-only lock without reinstalling. Turning off the parent background lock removes both overrides. Keep beta.3 asynchronous diagnostics and the 0.1.4 keyboard logic unchanged. Native coordinate movement may persist; physical device validation required.
+
 
 ## 0.1.5-beta.3
 

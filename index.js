@@ -1,5 +1,5 @@
-// DW2 · Keyboard Fix 0.1.5-beta.3 | Experimental TT 2.3.0 iOS compatibility.
-// Owns only a scoped CSS rule on #sheld. Never moves the composer or touches chat data.
+// DW2 · Keyboard Fix 0.1.5-beta.4 | Experimental TT 2.3.0 iOS compatibility.
+// Scoped keyboard and optional background CSS. Never moves the composer or touches chat data.
 const ID = 'dw2-keyboard-fix';
 const STYLE = ID + '-style';
 const KEY = ID + ':gap';
@@ -12,6 +12,9 @@ const STABLE_MS=180, FALLBACK_MS=100;
 const BG_KEY=ID+':background-lock';
 let bgEnabled=true,bgSheet=null,bgRule='',bgHeight=0,bgWidth=0,bgTrace=[];
 try{bgEnabled=localStorage.getItem(BG_KEY)!=='false';}catch{}
+const BG_ATTACH_KEY=ID+':background-local-attachment';
+let bgLocalAttachment=true;
+try{bgLocalAttachment=localStorage.getItem(BG_ATTACH_KEY)!=='false';}catch{}
 let bgObserver=null,bgPending=null,bgSamples=[],bgSampleKey='';
 const BG_TARGETS=['bg1','bg2','bg_custom','dw2-lt-bg-overlay','sheld'];
 const BLUR_KEY = ID + ':auto-blur';
@@ -74,11 +77,20 @@ function nextBgHeight({locked,ih,vh,vvHeight,vvTop,valid,editable,visible}){
         Math.abs(ih-vh)>4||Math.abs(vvHeight-vh)>4)return locked;
     return Math.max(locked,Math.round(vh));
 }
+function buildBgRule(height,localAttachment){
+    if(!Number.isFinite(height)||height<=0)return '';
+    const h=Math.round(height)+'px';
+    const images='html body #bg1,html body #bg2,html body #bg_custom';
+    // Preserve the existing fitting, position, image, filters and stacking.
+    // "scroll" fixes image painting to its own element instead of the viewport.
+    return images+',html body #dw2-lt-bg-overlay{height:'+h+'!important;min-height:'+h+'!important;max-height:'+h+'!important;}'+
+        (localAttachment?images+'{background-attachment:scroll!important;}':'');
+}
 function writeBgRule(height,reason){
-    const rule=height>0?'html body #bg1,html body #bg2,html body #bg_custom,html body #dw2-lt-bg-overlay{height:'+height+'px!important;min-height:'+height+'px!important;max-height:'+height+'px!important;}':'';
+    const rule=buildBgRule(height,bgLocalAttachment);
     if(!bgSheet||rule===bgRule)return;
     bgSheet.textContent=rule;bgRule=rule;
-    bgTrace.push({ms:Math.round(performance.now()),height:height||null,reason});
+    bgTrace.push({ms:Math.round(performance.now()),height:height||null,attachment:height>0&&bgLocalAttachment?'scroll':'native',reason});
     if(bgTrace.length>24)bgTrace.shift();
 }
 function resetBg(reason){bgHeight=bgWidth=0;writeBgRule(0,reason);}
@@ -184,7 +196,7 @@ function queueStableRead(){
     },STABLE_MS);
 }
 function diagnostic(){
-    return JSON.stringify({version:'0.1.5-beta.3',mode:'background-position-diagnostic',backgroundLock:{enabled:bgEnabled,height:bgHeight||null,width:bgWidth||null,applied:!!bgRule,trace:bgTrace},backgroundGeometry:{supported:typeof IntersectionObserver==='function',method:'async-intersection-observer',samples:bgSamples},current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur,stableReads,signals:signalTrace,trace},null,2);
+    return JSON.stringify({version:'0.1.5-beta.4',mode:'background-local-attachment-experiment',backgroundLock:{enabled:bgEnabled,height:bgHeight||null,width:bgWidth||null,applied:!!bgRule,localAttachment:bgLocalAttachment,attachmentApplied:!!bgRule&&bgLocalAttachment?'scroll':'native',trace:bgTrace},backgroundGeometry:{supported:typeof IntersectionObserver==='function',method:'async-intersection-observer',samples:bgSamples},current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur,stableReads,signals:signalTrace,trace},null,2);
 }
 function updateDiagnostic(force=false){
     if(!out||(!force&&!out.parentElement.open))return;
@@ -212,7 +224,7 @@ function mountPanel() {
     const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
     if (!host) return;
     panel = document.createElement('section'); panel.id = ID; panel.style.cssText = 'padding:10px 0;border-top:1px solid var(--SmartThemeBorderColor);display:grid;gap:8px';
-    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.5-beta.3';
+    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.5-beta.4';
     status = document.createElement('small');
     const label = document.createElement('label'); gapLabel = document.createElement('span'); gapLabel.textContent = '键盘时底部留白：'+gap+'px';
     const range = document.createElement('input'); range.type = 'range'; range.min = '0'; range.max = '48'; range.step = '1'; range.value = String(gap); range.style.width = '100%'; range.setAttribute('aria-label', '键盘时底部留白');
@@ -228,13 +240,19 @@ function mountPanel() {
     const bgText=document.createElement('span');bgText.textContent='背景防跳动（实验 · 固定完整视口高度）';
     bgLabel.append(bgCheck,bgText);
     bgCheck.addEventListener('change',()=>{bgEnabled=bgCheck.checked;try{localStorage.setItem(BG_KEY,String(bgEnabled));}catch{}if(!bgEnabled)writeBgRule(0,'disabled');signal('background-option');});
+    const attachLabel=document.createElement('label');attachLabel.style.cssText='display:flex;align-items:center;gap:8px;white-space:normal';
+    const attachCheck=document.createElement('input');attachCheck.type='checkbox';attachCheck.checked=bgLocalAttachment;attachCheck.disabled=!bgEnabled;
+    const attachText=document.createElement('span');attachText.textContent='背景图片跟随自身容器（实验 · 避免视口固定绘制）';
+    attachLabel.append(attachCheck,attachText);
+    bgCheck.addEventListener('change',()=>{attachCheck.disabled=!bgEnabled;});
+    attachCheck.addEventListener('change',()=>{bgLocalAttachment=attachCheck.checked;try{localStorage.setItem(BG_ATTACH_KEY,String(bgLocalAttachment));}catch{}if(bgEnabled)writeBgRule(bgHeight,'attachment-option');signal('background-option');});
     const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = '布局诊断 · 最近展开 / 收起';
     out = document.createElement('pre'); out.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;user-select:text;-webkit-user-select:text';
     const copy=document.createElement('button');copy.type='button';copy.className='menu_button';copy.textContent='复制布局诊断';
     copy.style.cssText='width:100%;margin:0;min-height:30px;font-size:12px;';
     copy.addEventListener('click',()=>void copyDiagnostic(copy));
     details.append(summary, out); details.addEventListener('toggle',()=>{if(details.open)updateDiagnostic(true);});
-    panel.append(title, status, label, blurLabel, bgLabel, copy, details); host.append(panel);
+    panel.append(title, status, label, blurLabel, bgLabel, attachLabel, copy, details); host.append(panel);
 }
 function refresh() {
     if (!live) return;
