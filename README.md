@@ -1,21 +1,9 @@
-# DW2 · Keyboard Fix 0.1.5-beta.4 (background attachment experiment)
+# DW2 · Keyboard Fix 0.1.5-beta.5 (root-coordinate experiment)
 
-## 0.1.5-beta.4
+## 0.1.5-beta.5
 
-- Retain the measured full-height lock and change only the wallpaper image attachment from native fixed to element-relative scroll while the experiment is enabled. The static CSS rule does not move the page, change element positioning, apply a compensating translation or change background fitting, filters, opacity or stored image preferences. The Things overlay retains only its existing height lock.
-- An independent checkbox allows comparison against the previous height-only lock without reinstalling. Turning off the parent background lock removes both overrides. Keep beta.3 asynchronous diagnostics and the 0.1.4 keyboard logic unchanged. Native coordinate movement may persist; physical device validation required.
-
-
-## 0.1.5-beta.3
-
-- Add bounded, event-triggered one-shot IntersectionObserver snapshots of wallpaper layers, Things overlay and chat shell. Record observer-provided bounding rectangles, root and intersection rectangles, observation and delivery times, and page/visual viewport scroll offsets. No background position compensation, no extra synchronous rectangle reads, no continuous frame sampling.
-- Preserve beta.2 height lock and 0.1.4 keyboard correction. Asynchronous observation may miss intermediate native compositor frames. Diagnostic only; not a confirmed wallpaper fix. No image URLs or chat content collected.
-
-
-## 0.1.5-beta.2
-
-- Independent experiment based directly on 0.1.4, without beta.1 early spacing release. Keep the keyboard sizing logic unchanged. Optional background lock learns full viewport height only from consistent non-editing geometry and applies a separate height-only rule to background layers and Things overlay. No image URL, opacity, position, filters, scaling mode or stored background preferences are edited.
-- Relearn after orientation or material width changes. Disable the checkbox to remove the background rule immediately. No new polling or synchronous geometry reads. The measured full height cannot correct all native WebView coordinate offsets; physical device testing is required.
+- Based directly on stable 0.1.4. Remove beta.2–4 wallpaper overrides and additional background observers. Test only the root transform and perspective in TT 2.3.0, which can establish a containing block for fixed descendants. Optional, off by default, version guarded, reversible CSS applied once when enabled (not during every keyboard transition). No background size, attachment, position, image or filter override; no forced scroll reset.
+- Removing the host's root compositing workaround may affect fixed overlays or reveal blur flicker. This is an isolated diagnostic experiment, not a guaranteed native WebView fix. Disable if any regression; main stays unchanged.
 
 
 ## 0.1.4

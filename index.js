@@ -1,5 +1,5 @@
-// DW2 · Keyboard Fix 0.1.5-beta.4 | Experimental TT 2.3.0 iOS compatibility.
-// Scoped keyboard and optional background CSS. Never moves the composer or touches chat data.
+// DW2 · Keyboard Fix 0.1.5-beta.5 | Experimental TT 2.3.0 iOS compatibility.
+// Owns only a scoped CSS rule on #sheld. Never moves the composer or touches chat data.
 const ID = 'dw2-keyboard-fix';
 const STYLE = ID + '-style';
 const KEY = ID + ':gap';
@@ -9,14 +9,10 @@ let gap = 0, autoBlur = true, armed = null, closeTimer = 0, lastBlur = null;
 let fullVH = 0, lowVH = 0, trace = [], traceKey = '';
 let sources=[], signalTrace=[], lastMeasuredKey='', lastDiagnostic='', probeHeight=0, probeObserver=null, stableTimer=0, stableReads=[], fallbackTimer=0, fallbackSince=0;
 const STABLE_MS=180, FALLBACK_MS=100;
-const BG_KEY=ID+':background-lock';
-let bgEnabled=true,bgSheet=null,bgRule='',bgHeight=0,bgWidth=0,bgTrace=[];
-try{bgEnabled=localStorage.getItem(BG_KEY)!=='false';}catch{}
-const BG_ATTACH_KEY=ID+':background-local-attachment';
-let bgLocalAttachment=true;
-try{bgLocalAttachment=localStorage.getItem(BG_ATTACH_KEY)!=='false';}catch{}
-let bgObserver=null,bgPending=null,bgSamples=[],bgSampleKey='';
-const BG_TARGETS=['bg1','bg2','bg_custom','dw2-lt-bg-overlay','sheld'];
+const ROOT_KEY=ID+':root-coordinate-test';
+let rootEnabled=false,rootSheet=null,rootApplied=false;
+try{rootEnabled=localStorage.getItem(ROOT_KEY)==='true';}catch{}
+const ROOT_RULE='html:root{-webkit-transform:none!important;transform:none!important;-webkit-perspective:none!important;perspective:none!important;}';
 const BLUR_KEY = ID + ':auto-blur';
 try { autoBlur = localStorage.getItem(BLUR_KEY) !== 'false'; } catch {}
 try { gap = Math.max(0, Math.min(48, Number(localStorage.getItem(KEY)) || 0)); } catch {}
@@ -37,6 +33,12 @@ function cssRecovered(full, low, now, valid, currentFocus) {
     return !!(valid && currentFocus && full > 0 && low > 0 && full - low > 85 && now >= full - 18 && now - low > 65);
 }
 function resetGeometry() { baseline = fullVH = lowVH = 0; }
+function syncRootExperiment(eligible){
+    const next=!!(rootEnabled&&eligible&&rootSheet);
+    if(next===rootApplied)return;
+    if(rootSheet)rootSheet.textContent=next?ROOT_RULE:'';
+    rootApplied=next;
+}
 function recordTransition(data) {
     const key = [data.css100vh,data.visualBottom,data.appliedHeight,data.focused,data.keyboard,data.cssRecovered].join('|');
     if (key === traceKey) return;
@@ -70,82 +72,6 @@ function trackClose(composer, currentPhase) {
     }, 60);
 }
 function changeRule(rule) { if (sheet && rule !== lastRule) { sheet.textContent = rule; lastRule = rule; } }
-function nextBgHeight({locked,ih,vh,vvHeight,vvTop,valid,editable,visible}){
-    // Learn only from a consistent, non-editing viewport. Never shrink
-    // the wallpaper to a transient keyboard viewport.
-    if(!visible||!valid||editable||!(ih>0)||!(vh>0)||Math.abs(vvTop)>4||
-        Math.abs(ih-vh)>4||Math.abs(vvHeight-vh)>4)return locked;
-    return Math.max(locked,Math.round(vh));
-}
-function buildBgRule(height,localAttachment){
-    if(!Number.isFinite(height)||height<=0)return '';
-    const h=Math.round(height)+'px';
-    const images='html body #bg1,html body #bg2,html body #bg_custom';
-    // Preserve the existing fitting, position, image, filters and stacking.
-    // "scroll" fixes image painting to its own element instead of the viewport.
-    return images+',html body #dw2-lt-bg-overlay{height:'+h+'!important;min-height:'+h+'!important;max-height:'+h+'!important;}'+
-        (localAttachment?images+'{background-attachment:scroll!important;}':'');
-}
-function writeBgRule(height,reason){
-    const rule=buildBgRule(height,bgLocalAttachment);
-    if(!bgSheet||rule===bgRule)return;
-    bgSheet.textContent=rule;bgRule=rule;
-    bgTrace.push({ms:Math.round(performance.now()),height:height||null,attachment:height>0&&bgLocalAttachment?'scroll':'native',reason});
-    if(bgTrace.length>24)bgTrace.shift();
-}
-function resetBg(reason){bgHeight=bgWidth=0;writeBgRule(0,reason);}
-function refreshBg(ih,iw,vh,vvHeight,vvTop,valid){
-    if(!bgEnabled){writeBgRule(0,'disabled');return;}
-    if(bgWidth&&Math.abs(iw-bgWidth)>40)resetBg('width-change');
-    const active=document.activeElement;
-    const editable=!!active&&(active.isContentEditable||/^(TEXTAREA|INPUT|SELECT)$/.test(active.tagName||''));
-    const next=nextBgHeight({locked:bgHeight,ih,vh,vvHeight,vvTop,valid,editable,visible:document.visibilityState!=='hidden'});
-    if(next!==bgHeight){bgHeight=next;bgWidth=iw;}
-    writeBgRule(bgHeight,'measured-full-height');
-}
-// One-shot, asynchronous geometry snapshots. IntersectionObserver supplies
-// boundingClientRect without explicitly forcing synchronous layout.
-function rounded(n){return Number.isFinite(n)?Math.round(n*10)/10:null;}
-function rectData(r){return r?{x:rounded(r.x),top:rounded(r.top),bottom:rounded(r.bottom),width:rounded(r.width),height:rounded(r.height)}:null;}
-function viewportData(){
-    const vv=window.visualViewport,root=document.scrollingElement;
-    return {innerHeight:rounded(innerHeight),innerWidth:rounded(innerWidth),
-        scrollX:rounded(window.scrollX),scrollY:rounded(window.scrollY),
-        rootScrollTop:rounded(root?.scrollTop),rootScrollLeft:rounded(root?.scrollLeft),
-        vvHeight:rounded(vv?.height),vvTop:rounded(vv?.offsetTop),vvLeft:rounded(vv?.offsetLeft),
-        vvPageTop:rounded(vv?.pageTop),vvPageLeft:rounded(vv?.pageLeft),scale:rounded(vv?.scale),
-        focused:document.activeElement?.id==='send_textarea'};
-}
-function stopBgSamples(){
-    bgObserver?.disconnect();bgObserver=null;bgPending=null;
-}
-function requestBgSample(reason){
-    if(!live||!bgSheet||document.visibilityState==='hidden'||typeof IntersectionObserver!=='function'||isNewHost()||!window.__TAURITAVERN__||innerWidth>1000||document.body?.classList.contains('waifuMode'))return;
-    if(bgObserver){bgPending=reason;return;}
-    const targets=BG_TARGETS.map(id=>document.getElementById(id)).filter(Boolean);
-    if(!targets.length)return;
-    const requestMs=rounded(performance.now()),token=generation;
-    const entriesById={};
-    const observer=new IntersectionObserver(entries=>{
-        if(!live||generation!==token||bgObserver!==observer){observer.disconnect();return;}
-        for(const entry of entries){
-            entriesById[entry.target.id]={rect:rectData(entry.boundingClientRect),root:rectData(entry.rootBounds),
-                intersection:rectData(entry.intersectionRect),ratio:rounded(entry.intersectionRatio),entryMs:rounded(entry.time)};
-        }
-        // Initial observations normally arrive together. Keep partial results
-        // if a target is replaced before delivery; never wait on a polling loop.
-        const sample={ms:rounded(performance.now()),requestMs,reason,lockEnabled:bgEnabled,lockedHeight:bgHeight||null,
-            viewport:viewportData(),layers:entriesById};
-        const key=JSON.stringify([sample.lockEnabled,sample.lockedHeight,sample.viewport,Object.fromEntries(Object.entries(entriesById).map(([id,v])=>[id,[v.rect,v.root,v.intersection,v.ratio]]))]);
-        if(key!==bgSampleKey){
-            bgSampleKey=key;bgSamples.push(sample);if(bgSamples.length>32)bgSamples.shift();
-        }
-        const pending=bgPending;stopBgSamples();
-        if(pending)requestBgSample(pending);
-    },{root:null,threshold:[0,.25,.5,.75,1]});
-    bgObserver=observer;
-    for(const target of targets)observer.observe(target);
-}
 function signal(name){
     if(!live)return;
     const now=performance.now();
@@ -161,7 +87,6 @@ function schedule(){
     frame=requestAnimationFrame(()=>{
         frame=0;
         refresh();
-        if(sources.some(s=>/^(composer-|vv-|window-resize|css-resize|host-layout|visibility|orientation|background-option|stable-probe)/.test(s)))requestBgSample(sources.join('+'));
         sources=[];
     });
 }
@@ -191,12 +116,11 @@ function queueStableRead(){
         last={...last,shellBottom,formBottom,stableReadMs:ms};
         if(last.focused&&last.keyboard)lastOpen=last;else if(!last.keyboard)lastClose=last;
         if(actualVH>0&&actualVH!==probeHeight){probeHeight=actualVH;signal('stable-probe');}
-        requestBgSample('stable');
         updateDiagnostic();
     },STABLE_MS);
 }
 function diagnostic(){
-    return JSON.stringify({version:'0.1.5-beta.4',mode:'background-local-attachment-experiment',backgroundLock:{enabled:bgEnabled,height:bgHeight||null,width:bgWidth||null,applied:!!bgRule,localAttachment:bgLocalAttachment,attachmentApplied:!!bgRule&&bgLocalAttachment?'scroll':'native',trace:bgTrace},backgroundGeometry:{supported:typeof IntersectionObserver==='function',method:'async-intersection-observer',samples:bgSamples},current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur,stableReads,signals:signalTrace,trace},null,2);
+    return JSON.stringify({version:'0.1.5-beta.5',mode:'root-coordinate-experiment',rootExperiment:{enabled:rootEnabled,applied:rootApplied,method:'remove-root-transform-and-perspective'},current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur,stableReads,signals:signalTrace,trace},null,2);
 }
 function updateDiagnostic(force=false){
     if(!out||(!force&&!out.parentElement.open))return;
@@ -224,7 +148,7 @@ function mountPanel() {
     const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
     if (!host) return;
     panel = document.createElement('section'); panel.id = ID; panel.style.cssText = 'padding:10px 0;border-top:1px solid var(--SmartThemeBorderColor);display:grid;gap:8px';
-    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.5-beta.4';
+    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.5-beta.5';
     status = document.createElement('small');
     const label = document.createElement('label'); gapLabel = document.createElement('span'); gapLabel.textContent = '键盘时底部留白：'+gap+'px';
     const range = document.createElement('input'); range.type = 'range'; range.min = '0'; range.max = '48'; range.step = '1'; range.value = String(gap); range.style.width = '100%'; range.setAttribute('aria-label', '键盘时底部留白');
@@ -235,24 +159,18 @@ function mountPanel() {
     const blurText = document.createElement('span'); blurText.textContent = '键盘收起后自动释放输入焦点（尝试清除残留辅助栏）';
     blurLabel.append(blurCheck, blurText);
     blurCheck.addEventListener('change', () => { autoBlur = blurCheck.checked; disarm(); try { localStorage.setItem(BLUR_KEY,String(autoBlur)); } catch {} schedule(); });
-    const bgLabel=document.createElement('label');bgLabel.style.cssText='display:flex;align-items:center;gap:8px;white-space:normal';
-    const bgCheck=document.createElement('input');bgCheck.type='checkbox';bgCheck.checked=bgEnabled;
-    const bgText=document.createElement('span');bgText.textContent='背景防跳动（实验 · 固定完整视口高度）';
-    bgLabel.append(bgCheck,bgText);
-    bgCheck.addEventListener('change',()=>{bgEnabled=bgCheck.checked;try{localStorage.setItem(BG_KEY,String(bgEnabled));}catch{}if(!bgEnabled)writeBgRule(0,'disabled');signal('background-option');});
-    const attachLabel=document.createElement('label');attachLabel.style.cssText='display:flex;align-items:center;gap:8px;white-space:normal';
-    const attachCheck=document.createElement('input');attachCheck.type='checkbox';attachCheck.checked=bgLocalAttachment;attachCheck.disabled=!bgEnabled;
-    const attachText=document.createElement('span');attachText.textContent='背景图片跟随自身容器（实验 · 避免视口固定绘制）';
-    attachLabel.append(attachCheck,attachText);
-    bgCheck.addEventListener('change',()=>{attachCheck.disabled=!bgEnabled;});
-    attachCheck.addEventListener('change',()=>{bgLocalAttachment=attachCheck.checked;try{localStorage.setItem(BG_ATTACH_KEY,String(bgLocalAttachment));}catch{}if(bgEnabled)writeBgRule(bgHeight,'attachment-option');signal('background-option');});
+    const rootLabel=document.createElement('label');rootLabel.style.cssText='display:flex;align-items:center;gap:8px;white-space:normal';
+    const rootCheck=document.createElement('input');rootCheck.type='checkbox';rootCheck.checked=rootEnabled;
+    const rootText=document.createElement('span');rootText.textContent='根页面定位修正（实验 · 保留原生背景）';
+    rootLabel.append(rootCheck,rootText);
+    rootCheck.addEventListener('change',()=>{rootEnabled=rootCheck.checked;try{localStorage.setItem(ROOT_KEY,String(rootEnabled));}catch{}if(!rootEnabled)syncRootExperiment(false);signal('root-option');});
     const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = '布局诊断 · 最近展开 / 收起';
     out = document.createElement('pre'); out.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;user-select:text;-webkit-user-select:text';
     const copy=document.createElement('button');copy.type='button';copy.className='menu_button';copy.textContent='复制布局诊断';
     copy.style.cssText='width:100%;margin:0;min-height:30px;font-size:12px;';
     copy.addEventListener('click',()=>void copyDiagnostic(copy));
     details.append(summary, out); details.addEventListener('toggle',()=>{if(details.open)updateDiagnostic(true);});
-    panel.append(title, status, label, blurLabel, bgLabel, attachLabel, copy, details); host.append(panel);
+    panel.append(title, status, label, blurLabel, rootLabel, copy, details); host.append(panel);
 }
 function refresh() {
     if (!live) return;
@@ -260,8 +178,9 @@ function refresh() {
     mountPanel();
     const sheld = document.getElementById('sheld'), composer = document.getElementById('send_textarea');
     if (!ios() || !window.__TAURITAVERN__ || isNewHost() || innerWidth > 1000 || !sheld || document.body?.classList.contains('waifuMode')) {
-        disarm(); clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0; changeRule('');resetBg('unsupported-host'); if (status&&status.textContent!=='当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。') status.textContent = '当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。'; return;
+        syncRootExperiment(false);disarm(); clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0; changeRule(''); if (status&&status.textContent!=='当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。') status.textContent = '当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。'; return;
     }
+    syncRootExperiment(is23());
     // ResizeObserver delivers CSS geometry without forcing a synchronous layout.
     // During a transition, innerHeight is a provisional fallback, not a prediction.
     const vv=window.visualViewport, ih=innerHeight, iw=innerWidth;
@@ -310,16 +229,13 @@ function refresh() {
     }
     const nextStatus='已启用 · '+(trim?'键盘展开':'原生底部间距')+' · '+base+'（测试版）';
     if(status&&status.textContent!==nextStatus)status.textContent=nextStatus;
-    // Keep the keyboard rule and its timing identical to 0.1.4; the separate
-    // wallpaper sheet is changed only on initial lock, rotation or toggle.
-    refreshBg(ih,iw,vh,vvHeight,vvTop,validVisual);
     if(changed)updateDiagnostic();
 }
 export function onEnable() {
     if (live) return; live = true; const token = ++generation;
     if (!ios()) { mountPanel(); if(status)status.textContent='非 iOS，不修改布局。'; return; }
     sheet = document.createElement('style'); sheet.id = STYLE; document.head.append(sheet);
-    bgSheet=document.createElement('style');bgSheet.id=ID+'-background-style';document.head.append(bgSheet);
+    rootSheet=document.createElement('style');rootSheet.id=ID+'-root-coordinate-style';document.head.append(rootSheet);
     probe = document.createElement('div'); probe.setAttribute('aria-hidden','true'); probe.style.cssText = 'position:absolute!important;top:0!important;left:0!important;width:0!important;height:100vh!important;visibility:hidden!important;pointer-events:none!important;overflow:hidden!important;'; document.body.append(probe);
     if(typeof ResizeObserver==='function'){
         probeObserver=new ResizeObserver(entries=>{
@@ -330,15 +246,14 @@ export function onEnable() {
         probeObserver.observe(probe);
     }
     listen(window,'resize',()=>signal('window-resize'),{passive:true});
-    listen(window,'scroll',()=>requestBgSample('page-scroll'),{passive:true});
     listen(window.visualViewport,'resize',()=>signal('vv-resize'),{passive:true});
     listen(window.visualViewport,'scroll',()=>signal('vv-scroll',false),{passive:true});
-    listen(window,'orientationchange',()=>{disarm();probeHeight=0;clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0;resetGeometry();resetBg('orientation');settle('orientation');},{passive:true});
+    listen(window,'orientationchange',()=>{disarm();probeHeight=0;clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0;resetGeometry();settle('orientation');},{passive:true});
     listen(document,'focusin',e=>{disarm();settle(e.target?.id==='send_textarea'?'composer-focus':'focus-other');},true);
     listen(document,'focusout',e=>{disarm();settle(e.target?.id==='send_textarea'?'composer-blur':'blur-other');},true);
     // If the user taps the composer again during recovery, don't dismiss their new keyboard.
     listen(document, 'pointerdown', event => { if (event.target?.closest?.('#form_sheld')) disarm(); }, true);
-    listen(document, 'visibilitychange', () => { disarm();stopBgSamples();clearTimeout(stableTimer);stableTimer=0; settle('visibility'); });
+    listen(document, 'visibilitychange', () => { disarm(); clearTimeout(stableTimer);stableTimer=0; settle('visibility'); });
     listen(document, 'toggle', schedule, true);
     Promise.resolve(window.__TAURITAVERN__?.ready ?? window.__TAURITAVERN_MAIN_READY__).then(async () => {
         if (!live || token !== generation) return;
@@ -349,9 +264,9 @@ export function onEnable() {
     settle();
 }
 export function onDisable() {
-    live = false; generation++; disarm();stopBgSamples();bgSamples=[];bgSampleKey=''; if(frame)cancelAnimationFrame(frame); frame=0;
+    live = false; generation++; disarm(); if(frame)cancelAnimationFrame(frame); frame=0;
     timers.forEach(clearTimeout); timers=[]; clearTimeout(stableTimer);clearTimeout(fallbackTimer);stableTimer=fallbackTimer=fallbackSince=0;probeObserver?.disconnect();probeObserver=null;probeHeight=0;off.splice(0).forEach(fn=>fn());
     try { Promise.resolve(unsubscribe?.()).catch(()=>{}); } catch {} unsubscribe=undefined;
-    sheet?.remove();bgSheet?.remove();bgSheet=null;bgRule='';bgHeight=bgWidth=0;bgTrace=[]; probe?.remove(); panel?.remove(); sheet=probe=panel=out=status=gapLabel=null; lastRule=''; resetGeometry(); width=0; trace=[]; traceKey=''; sources=[]; signalTrace=[]; stableReads=[]; lastMeasuredKey=lastDiagnostic=''; last={}; lastOpen=lastClose=lastBlur=null;
+    sheet?.remove();rootSheet?.remove();rootSheet=null;rootApplied=false; probe?.remove(); panel?.remove(); sheet=probe=panel=out=status=gapLabel=null; lastRule=''; resetGeometry(); width=0; trace=[]; traceKey=''; sources=[]; signalTrace=[]; stableReads=[]; lastMeasuredKey=lastDiagnostic=''; last={}; lastOpen=lastClose=lastBlur=null;
 }
 onEnable();
