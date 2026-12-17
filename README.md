@@ -1,9 +1,15 @@
-# DW2 · Keyboard Fix 0.1.0
+# DW2 · Keyboard Fix 0.1.1
+
+## 0.1.1
+
+- After a measured keyboard-open to near-full viewport recovery, if the same chat composer still has focus, release DOM focus once after 180 ms. Cancel on renewed keyboard shrink, focus change, composer pointer interaction, rotation, or disable. Optional checkbox (on by default). Does not force-hide native views; native accessory dismissal needs device testing.
+- The existing viewport sizing rule and gap slider are unchanged. Draft text stays in the original input. No chat navigation or data writes.
+
 
 TT 2.3.0 / iOS 27.3 experimental layout repair. Not an official TT patch.
 
 - Remove the prior temporary keyboard CSS before testing (including the 100vh override); this extension supplies that override itself.
-- The extension uses the existing TT Layout API subscription, visualViewport events, and the tested 100vh baseline. It does not move the input bar, blur input, navigate or write chat data.
+- The extension uses the existing TT Layout API subscription, visualViewport events, and the tested 100vh baseline. It does not move the input bar, navigate or write chat data. Version 0.1.1 optionally blurs the composer after verified viewport recovery.
 - The extension settings contain a bottom spacing slider (0–48 px) and the last open/closed layout measurements. No input text is logged.
 - Disable the extension and restart TT to revert. The old native accessory bar is not removable using this extension.
 - Experimental: tested for JavaScript syntax and arithmetic, not on iOS hardware. The version guard recognizes visible version strings when available; do not install on TT 2.4+ or other hosts. Android is excluded.
