@@ -1,4 +1,11 @@
-# DW2 · Keyboard Fix 0.1.2
+# DW2 · Keyboard Fix 0.1.3
+
+## 0.1.3
+
+- Short, bounded 480 ms animation-frame sampling around composer focus and viewport changes, with a cooldown. No permanent polling, no predicted keyboard height. Preserve the 0.1.2 correction and optional measured-recovery focus release.
+- Avoid repeated shell/form measurements and panel writes on unchanged frames when diagnostics are closed. Add one-click diagnostic copy, clipboard fallback, 60 geometry samples and event-source timestamps; no draft text.
+- Exclude newer host versions and native full-window wallpaper mode. Native keyboard accessory UI remains outside the plugin's control. Device testing still required.
+
 
 ## 0.1.2
 
