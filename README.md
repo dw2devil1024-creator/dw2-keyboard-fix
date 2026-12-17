@@ -1,4 +1,10 @@
-# DW2 · Keyboard Fix 0.1.5-beta.2 (background experiment)
+# DW2 · Keyboard Fix 0.1.5-beta.3 (background diagnostics)
+
+## 0.1.5-beta.3
+
+- Add bounded, event-triggered one-shot IntersectionObserver snapshots of wallpaper layers, Things overlay and chat shell. Record observer-provided bounding rectangles, root and intersection rectangles, observation and delivery times, and page/visual viewport scroll offsets. No background position compensation, no extra synchronous rectangle reads, no continuous frame sampling.
+- Preserve beta.2 height lock and 0.1.4 keyboard correction. Asynchronous observation may miss intermediate native compositor frames. Diagnostic only; not a confirmed wallpaper fix. No image URLs or chat content collected.
+
 
 ## 0.1.5-beta.2
 

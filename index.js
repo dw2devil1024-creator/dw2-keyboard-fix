@@ -1,4 +1,4 @@
-// DW2 · Keyboard Fix 0.1.5-beta.2 | Experimental TT 2.3.0 iOS compatibility.
+// DW2 · Keyboard Fix 0.1.5-beta.3 | Experimental TT 2.3.0 iOS compatibility.
 // Owns only a scoped CSS rule on #sheld. Never moves the composer or touches chat data.
 const ID = 'dw2-keyboard-fix';
 const STYLE = ID + '-style';
@@ -12,6 +12,8 @@ const STABLE_MS=180, FALLBACK_MS=100;
 const BG_KEY=ID+':background-lock';
 let bgEnabled=true,bgSheet=null,bgRule='',bgHeight=0,bgWidth=0,bgTrace=[];
 try{bgEnabled=localStorage.getItem(BG_KEY)!=='false';}catch{}
+let bgObserver=null,bgPending=null,bgSamples=[],bgSampleKey='';
+const BG_TARGETS=['bg1','bg2','bg_custom','dw2-lt-bg-overlay','sheld'];
 const BLUR_KEY = ID + ':auto-blur';
 try { autoBlur = localStorage.getItem(BLUR_KEY) !== 'false'; } catch {}
 try { gap = Math.max(0, Math.min(48, Number(localStorage.getItem(KEY)) || 0)); } catch {}
@@ -89,6 +91,49 @@ function refreshBg(ih,iw,vh,vvHeight,vvTop,valid){
     if(next!==bgHeight){bgHeight=next;bgWidth=iw;}
     writeBgRule(bgHeight,'measured-full-height');
 }
+// One-shot, asynchronous geometry snapshots. IntersectionObserver supplies
+// boundingClientRect without explicitly forcing synchronous layout.
+function rounded(n){return Number.isFinite(n)?Math.round(n*10)/10:null;}
+function rectData(r){return r?{x:rounded(r.x),top:rounded(r.top),bottom:rounded(r.bottom),width:rounded(r.width),height:rounded(r.height)}:null;}
+function viewportData(){
+    const vv=window.visualViewport,root=document.scrollingElement;
+    return {innerHeight:rounded(innerHeight),innerWidth:rounded(innerWidth),
+        scrollX:rounded(window.scrollX),scrollY:rounded(window.scrollY),
+        rootScrollTop:rounded(root?.scrollTop),rootScrollLeft:rounded(root?.scrollLeft),
+        vvHeight:rounded(vv?.height),vvTop:rounded(vv?.offsetTop),vvLeft:rounded(vv?.offsetLeft),
+        vvPageTop:rounded(vv?.pageTop),vvPageLeft:rounded(vv?.pageLeft),scale:rounded(vv?.scale),
+        focused:document.activeElement?.id==='send_textarea'};
+}
+function stopBgSamples(){
+    bgObserver?.disconnect();bgObserver=null;bgPending=null;
+}
+function requestBgSample(reason){
+    if(!live||!bgSheet||document.visibilityState==='hidden'||typeof IntersectionObserver!=='function'||isNewHost()||!window.__TAURITAVERN__||innerWidth>1000||document.body?.classList.contains('waifuMode'))return;
+    if(bgObserver){bgPending=reason;return;}
+    const targets=BG_TARGETS.map(id=>document.getElementById(id)).filter(Boolean);
+    if(!targets.length)return;
+    const requestMs=rounded(performance.now()),token=generation;
+    const entriesById={};
+    const observer=new IntersectionObserver(entries=>{
+        if(!live||generation!==token||bgObserver!==observer){observer.disconnect();return;}
+        for(const entry of entries){
+            entriesById[entry.target.id]={rect:rectData(entry.boundingClientRect),root:rectData(entry.rootBounds),
+                intersection:rectData(entry.intersectionRect),ratio:rounded(entry.intersectionRatio),entryMs:rounded(entry.time)};
+        }
+        // Initial observations normally arrive together. Keep partial results
+        // if a target is replaced before delivery; never wait on a polling loop.
+        const sample={ms:rounded(performance.now()),requestMs,reason,lockEnabled:bgEnabled,lockedHeight:bgHeight||null,
+            viewport:viewportData(),layers:entriesById};
+        const key=JSON.stringify([sample.lockEnabled,sample.lockedHeight,sample.viewport,Object.fromEntries(Object.entries(entriesById).map(([id,v])=>[id,[v.rect,v.root,v.intersection,v.ratio]]))]);
+        if(key!==bgSampleKey){
+            bgSampleKey=key;bgSamples.push(sample);if(bgSamples.length>32)bgSamples.shift();
+        }
+        const pending=bgPending;stopBgSamples();
+        if(pending)requestBgSample(pending);
+    },{root:null,threshold:[0,.25,.5,.75,1]});
+    bgObserver=observer;
+    for(const target of targets)observer.observe(target);
+}
 function signal(name){
     if(!live)return;
     const now=performance.now();
@@ -104,6 +149,7 @@ function schedule(){
     frame=requestAnimationFrame(()=>{
         frame=0;
         refresh();
+        if(sources.some(s=>/^(composer-|vv-|window-resize|css-resize|host-layout|visibility|orientation|background-option|stable-probe)/.test(s)))requestBgSample(sources.join('+'));
         sources=[];
     });
 }
@@ -133,11 +179,12 @@ function queueStableRead(){
         last={...last,shellBottom,formBottom,stableReadMs:ms};
         if(last.focused&&last.keyboard)lastOpen=last;else if(!last.keyboard)lastClose=last;
         if(actualVH>0&&actualVH!==probeHeight){probeHeight=actualVH;signal('stable-probe');}
+        requestBgSample('stable');
         updateDiagnostic();
     },STABLE_MS);
 }
 function diagnostic(){
-    return JSON.stringify({version:'0.1.5-beta.2',mode:'background-lock-experiment',backgroundLock:{enabled:bgEnabled,height:bgHeight||null,width:bgWidth||null,applied:!!bgRule,trace:bgTrace},current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur,stableReads,signals:signalTrace,trace},null,2);
+    return JSON.stringify({version:'0.1.5-beta.3',mode:'background-position-diagnostic',backgroundLock:{enabled:bgEnabled,height:bgHeight||null,width:bgWidth||null,applied:!!bgRule,trace:bgTrace},backgroundGeometry:{supported:typeof IntersectionObserver==='function',method:'async-intersection-observer',samples:bgSamples},current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur,stableReads,signals:signalTrace,trace},null,2);
 }
 function updateDiagnostic(force=false){
     if(!out||(!force&&!out.parentElement.open))return;
@@ -165,7 +212,7 @@ function mountPanel() {
     const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
     if (!host) return;
     panel = document.createElement('section'); panel.id = ID; panel.style.cssText = 'padding:10px 0;border-top:1px solid var(--SmartThemeBorderColor);display:grid;gap:8px';
-    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.5-beta.2';
+    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.5-beta.3';
     status = document.createElement('small');
     const label = document.createElement('label'); gapLabel = document.createElement('span'); gapLabel.textContent = '键盘时底部留白：'+gap+'px';
     const range = document.createElement('input'); range.type = 'range'; range.min = '0'; range.max = '48'; range.step = '1'; range.value = String(gap); range.style.width = '100%'; range.setAttribute('aria-label', '键盘时底部留白');
@@ -265,6 +312,7 @@ export function onEnable() {
         probeObserver.observe(probe);
     }
     listen(window,'resize',()=>signal('window-resize'),{passive:true});
+    listen(window,'scroll',()=>requestBgSample('page-scroll'),{passive:true});
     listen(window.visualViewport,'resize',()=>signal('vv-resize'),{passive:true});
     listen(window.visualViewport,'scroll',()=>signal('vv-scroll',false),{passive:true});
     listen(window,'orientationchange',()=>{disarm();probeHeight=0;clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0;resetGeometry();resetBg('orientation');settle('orientation');},{passive:true});
@@ -272,7 +320,7 @@ export function onEnable() {
     listen(document,'focusout',e=>{disarm();settle(e.target?.id==='send_textarea'?'composer-blur':'blur-other');},true);
     // If the user taps the composer again during recovery, don't dismiss their new keyboard.
     listen(document, 'pointerdown', event => { if (event.target?.closest?.('#form_sheld')) disarm(); }, true);
-    listen(document, 'visibilitychange', () => { disarm(); clearTimeout(stableTimer);stableTimer=0; settle('visibility'); });
+    listen(document, 'visibilitychange', () => { disarm();stopBgSamples();clearTimeout(stableTimer);stableTimer=0; settle('visibility'); });
     listen(document, 'toggle', schedule, true);
     Promise.resolve(window.__TAURITAVERN__?.ready ?? window.__TAURITAVERN_MAIN_READY__).then(async () => {
         if (!live || token !== generation) return;
@@ -283,7 +331,7 @@ export function onEnable() {
     settle();
 }
 export function onDisable() {
-    live = false; generation++; disarm(); if(frame)cancelAnimationFrame(frame); frame=0;
+    live = false; generation++; disarm();stopBgSamples();bgSamples=[];bgSampleKey=''; if(frame)cancelAnimationFrame(frame); frame=0;
     timers.forEach(clearTimeout); timers=[]; clearTimeout(stableTimer);clearTimeout(fallbackTimer);stableTimer=fallbackTimer=fallbackSince=0;probeObserver?.disconnect();probeObserver=null;probeHeight=0;off.splice(0).forEach(fn=>fn());
     try { Promise.resolve(unsubscribe?.()).catch(()=>{}); } catch {} unsubscribe=undefined;
     sheet?.remove();bgSheet?.remove();bgSheet=null;bgRule='';bgHeight=bgWidth=0;bgTrace=[]; probe?.remove(); panel?.remove(); sheet=probe=panel=out=status=gapLabel=null; lastRule=''; resetGeometry(); width=0; trace=[]; traceKey=''; sources=[]; signalTrace=[]; stableReads=[]; lastMeasuredKey=lastDiagnostic=''; last={}; lastOpen=lastClose=lastBlur=null;
