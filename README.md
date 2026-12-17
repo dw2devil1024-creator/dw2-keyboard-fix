@@ -1,4 +1,10 @@
-# DW2 · Keyboard Fix 0.1.4
+# DW2 · Keyboard Fix 0.1.5-beta.2 (background experiment)
+
+## 0.1.5-beta.2
+
+- Independent experiment based directly on 0.1.4, without beta.1 early spacing release. Keep the keyboard sizing logic unchanged. Optional background lock learns full viewport height only from consistent non-editing geometry and applies a separate height-only rule to background layers and Things overlay. No image URL, opacity, position, filters, scaling mode or stored background preferences are edited.
+- Relearn after orientation or material width changes. Disable the checkbox to remove the background rule immediately. No new polling or synchronous geometry reads. The measured full height cannot correct all native WebView coordinate offsets; physical device testing is required.
+
 
 ## 0.1.4
 

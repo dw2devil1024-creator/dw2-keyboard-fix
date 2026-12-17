@@ -1,4 +1,4 @@
-// DW2 · Keyboard Fix 0.1.4 | Experimental TT 2.3.0 iOS compatibility.
+// DW2 · Keyboard Fix 0.1.5-beta.2 | Experimental TT 2.3.0 iOS compatibility.
 // Owns only a scoped CSS rule on #sheld. Never moves the composer or touches chat data.
 const ID = 'dw2-keyboard-fix';
 const STYLE = ID + '-style';
@@ -9,6 +9,9 @@ let gap = 0, autoBlur = true, armed = null, closeTimer = 0, lastBlur = null;
 let fullVH = 0, lowVH = 0, trace = [], traceKey = '';
 let sources=[], signalTrace=[], lastMeasuredKey='', lastDiagnostic='', probeHeight=0, probeObserver=null, stableTimer=0, stableReads=[], fallbackTimer=0, fallbackSince=0;
 const STABLE_MS=180, FALLBACK_MS=100;
+const BG_KEY=ID+':background-lock';
+let bgEnabled=true,bgSheet=null,bgRule='',bgHeight=0,bgWidth=0,bgTrace=[];
+try{bgEnabled=localStorage.getItem(BG_KEY)!=='false';}catch{}
 const BLUR_KEY = ID + ':auto-blur';
 try { autoBlur = localStorage.getItem(BLUR_KEY) !== 'false'; } catch {}
 try { gap = Math.max(0, Math.min(48, Number(localStorage.getItem(KEY)) || 0)); } catch {}
@@ -62,6 +65,30 @@ function trackClose(composer, currentPhase) {
     }, 60);
 }
 function changeRule(rule) { if (sheet && rule !== lastRule) { sheet.textContent = rule; lastRule = rule; } }
+function nextBgHeight({locked,ih,vh,vvHeight,vvTop,valid,editable,visible}){
+    // Learn only from a consistent, non-editing viewport. Never shrink
+    // the wallpaper to a transient keyboard viewport.
+    if(!visible||!valid||editable||!(ih>0)||!(vh>0)||Math.abs(vvTop)>4||
+        Math.abs(ih-vh)>4||Math.abs(vvHeight-vh)>4)return locked;
+    return Math.max(locked,Math.round(vh));
+}
+function writeBgRule(height,reason){
+    const rule=height>0?'html body #bg1,html body #bg2,html body #bg_custom,html body #dw2-lt-bg-overlay{height:'+height+'px!important;min-height:'+height+'px!important;max-height:'+height+'px!important;}':'';
+    if(!bgSheet||rule===bgRule)return;
+    bgSheet.textContent=rule;bgRule=rule;
+    bgTrace.push({ms:Math.round(performance.now()),height:height||null,reason});
+    if(bgTrace.length>24)bgTrace.shift();
+}
+function resetBg(reason){bgHeight=bgWidth=0;writeBgRule(0,reason);}
+function refreshBg(ih,iw,vh,vvHeight,vvTop,valid){
+    if(!bgEnabled){writeBgRule(0,'disabled');return;}
+    if(bgWidth&&Math.abs(iw-bgWidth)>40)resetBg('width-change');
+    const active=document.activeElement;
+    const editable=!!active&&(active.isContentEditable||/^(TEXTAREA|INPUT|SELECT)$/.test(active.tagName||''));
+    const next=nextBgHeight({locked:bgHeight,ih,vh,vvHeight,vvTop,valid,editable,visible:document.visibilityState!=='hidden'});
+    if(next!==bgHeight){bgHeight=next;bgWidth=iw;}
+    writeBgRule(bgHeight,'measured-full-height');
+}
 function signal(name){
     if(!live)return;
     const now=performance.now();
@@ -110,7 +137,7 @@ function queueStableRead(){
     },STABLE_MS);
 }
 function diagnostic(){
-    return JSON.stringify({version:'0.1.4',mode:'event-driven',current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur,stableReads,signals:signalTrace,trace},null,2);
+    return JSON.stringify({version:'0.1.5-beta.2',mode:'background-lock-experiment',backgroundLock:{enabled:bgEnabled,height:bgHeight||null,width:bgWidth||null,applied:!!bgRule,trace:bgTrace},current:last,open:lastOpen,closed:lastClose,autoBlur,lastBlur,stableReads,signals:signalTrace,trace},null,2);
 }
 function updateDiagnostic(force=false){
     if(!out||(!force&&!out.parentElement.open))return;
@@ -138,7 +165,7 @@ function mountPanel() {
     const host = document.getElementById('extensions_settings2') || document.getElementById('extensions_settings');
     if (!host) return;
     panel = document.createElement('section'); panel.id = ID; panel.style.cssText = 'padding:10px 0;border-top:1px solid var(--SmartThemeBorderColor);display:grid;gap:8px';
-    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.4';
+    const title = document.createElement('b'); title.textContent = 'DW2 · Keyboard Fix / 0.1.5-beta.2';
     status = document.createElement('small');
     const label = document.createElement('label'); gapLabel = document.createElement('span'); gapLabel.textContent = '键盘时底部留白：'+gap+'px';
     const range = document.createElement('input'); range.type = 'range'; range.min = '0'; range.max = '48'; range.step = '1'; range.value = String(gap); range.style.width = '100%'; range.setAttribute('aria-label', '键盘时底部留白');
@@ -149,13 +176,18 @@ function mountPanel() {
     const blurText = document.createElement('span'); blurText.textContent = '键盘收起后自动释放输入焦点（尝试清除残留辅助栏）';
     blurLabel.append(blurCheck, blurText);
     blurCheck.addEventListener('change', () => { autoBlur = blurCheck.checked; disarm(); try { localStorage.setItem(BLUR_KEY,String(autoBlur)); } catch {} schedule(); });
+    const bgLabel=document.createElement('label');bgLabel.style.cssText='display:flex;align-items:center;gap:8px;white-space:normal';
+    const bgCheck=document.createElement('input');bgCheck.type='checkbox';bgCheck.checked=bgEnabled;
+    const bgText=document.createElement('span');bgText.textContent='背景防跳动（实验 · 固定完整视口高度）';
+    bgLabel.append(bgCheck,bgText);
+    bgCheck.addEventListener('change',()=>{bgEnabled=bgCheck.checked;try{localStorage.setItem(BG_KEY,String(bgEnabled));}catch{}if(!bgEnabled)writeBgRule(0,'disabled');signal('background-option');});
     const details = document.createElement('details'); const summary = document.createElement('summary'); summary.textContent = '布局诊断 · 最近展开 / 收起';
     out = document.createElement('pre'); out.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;font-size:11px;user-select:text;-webkit-user-select:text';
     const copy=document.createElement('button');copy.type='button';copy.className='menu_button';copy.textContent='复制布局诊断';
     copy.style.cssText='width:100%;margin:0;min-height:30px;font-size:12px;';
     copy.addEventListener('click',()=>void copyDiagnostic(copy));
     details.append(summary, out); details.addEventListener('toggle',()=>{if(details.open)updateDiagnostic(true);});
-    panel.append(title, status, label, blurLabel, copy, details); host.append(panel);
+    panel.append(title, status, label, blurLabel, bgLabel, copy, details); host.append(panel);
 }
 function refresh() {
     if (!live) return;
@@ -163,7 +195,7 @@ function refresh() {
     mountPanel();
     const sheld = document.getElementById('sheld'), composer = document.getElementById('send_textarea');
     if (!ios() || !window.__TAURITAVERN__ || isNewHost() || innerWidth > 1000 || !sheld || document.body?.classList.contains('waifuMode')) {
-        disarm(); clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0; changeRule(''); if (status&&status.textContent!=='当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。') status.textContent = '当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。'; return;
+        disarm(); clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0; changeRule('');resetBg('unsupported-host'); if (status&&status.textContent!=='当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。') status.textContent = '当前环境未启用修复（仅适用 iOS TT 2.3.0 手机布局）。'; return;
     }
     // ResizeObserver delivers CSS geometry without forcing a synchronous layout.
     // During a transition, innerHeight is a provisional fallback, not a prediction.
@@ -213,12 +245,16 @@ function refresh() {
     }
     const nextStatus='已启用 · '+(trim?'键盘展开':'原生底部间距')+' · '+base+'（测试版）';
     if(status&&status.textContent!==nextStatus)status.textContent=nextStatus;
+    // Keep the keyboard rule and its timing identical to 0.1.4; the separate
+    // wallpaper sheet is changed only on initial lock, rotation or toggle.
+    refreshBg(ih,iw,vh,vvHeight,vvTop,validVisual);
     if(changed)updateDiagnostic();
 }
 export function onEnable() {
     if (live) return; live = true; const token = ++generation;
     if (!ios()) { mountPanel(); if(status)status.textContent='非 iOS，不修改布局。'; return; }
     sheet = document.createElement('style'); sheet.id = STYLE; document.head.append(sheet);
+    bgSheet=document.createElement('style');bgSheet.id=ID+'-background-style';document.head.append(bgSheet);
     probe = document.createElement('div'); probe.setAttribute('aria-hidden','true'); probe.style.cssText = 'position:absolute!important;top:0!important;left:0!important;width:0!important;height:100vh!important;visibility:hidden!important;pointer-events:none!important;overflow:hidden!important;'; document.body.append(probe);
     if(typeof ResizeObserver==='function'){
         probeObserver=new ResizeObserver(entries=>{
@@ -231,7 +267,7 @@ export function onEnable() {
     listen(window,'resize',()=>signal('window-resize'),{passive:true});
     listen(window.visualViewport,'resize',()=>signal('vv-resize'),{passive:true});
     listen(window.visualViewport,'scroll',()=>signal('vv-scroll',false),{passive:true});
-    listen(window,'orientationchange',()=>{disarm();probeHeight=0;clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0;resetGeometry();settle('orientation');},{passive:true});
+    listen(window,'orientationchange',()=>{disarm();probeHeight=0;clearTimeout(fallbackTimer);fallbackTimer=fallbackSince=0;resetGeometry();resetBg('orientation');settle('orientation');},{passive:true});
     listen(document,'focusin',e=>{disarm();settle(e.target?.id==='send_textarea'?'composer-focus':'focus-other');},true);
     listen(document,'focusout',e=>{disarm();settle(e.target?.id==='send_textarea'?'composer-blur':'blur-other');},true);
     // If the user taps the composer again during recovery, don't dismiss their new keyboard.
@@ -250,6 +286,6 @@ export function onDisable() {
     live = false; generation++; disarm(); if(frame)cancelAnimationFrame(frame); frame=0;
     timers.forEach(clearTimeout); timers=[]; clearTimeout(stableTimer);clearTimeout(fallbackTimer);stableTimer=fallbackTimer=fallbackSince=0;probeObserver?.disconnect();probeObserver=null;probeHeight=0;off.splice(0).forEach(fn=>fn());
     try { Promise.resolve(unsubscribe?.()).catch(()=>{}); } catch {} unsubscribe=undefined;
-    sheet?.remove(); probe?.remove(); panel?.remove(); sheet=probe=panel=out=status=gapLabel=null; lastRule=''; resetGeometry(); width=0; trace=[]; traceKey=''; sources=[]; signalTrace=[]; stableReads=[]; lastMeasuredKey=lastDiagnostic=''; last={}; lastOpen=lastClose=lastBlur=null;
+    sheet?.remove();bgSheet?.remove();bgSheet=null;bgRule='';bgHeight=bgWidth=0;bgTrace=[]; probe?.remove(); panel?.remove(); sheet=probe=panel=out=status=gapLabel=null; lastRule=''; resetGeometry(); width=0; trace=[]; traceKey=''; sources=[]; signalTrace=[]; stableReads=[]; lastMeasuredKey=lastDiagnostic=''; last={}; lastOpen=lastClose=lastBlur=null;
 }
 onEnable();
